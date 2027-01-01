@@ -123,14 +123,21 @@ public actor TorrentEngine {
 
     // MARK: Torrents
 
+    /// A web address is downloaded first; cancel the task to give up.
     @discardableResult
-    public func add(_ source: TorrentSource, options: AddOptions) throws -> UUID {
+    public func add(_ source: TorrentSource, options: AddOptions) async throws -> UUID {
+        var source = source
+        if case .web(let url) = source {
+            source = .file(try await TorrentFileDownload.data(from: url))
+            try Task.checkCancellation()
+        }
         let session = try running()
         let id = UUID()
         switch source {
         case .file(let data): try session.add(id, TB_SOURCE_TORRENT, data, options)
         case .magnet(let uri): try session.add(id, TB_SOURCE_MAGNET, Data(uri.utf8), options)
         case .resolved(let data): try session.add(id, TB_SOURCE_SNAPSHOT, data, options)
+        case .web: preconditionFailure("Downloaded above")
         }
         // Save now, so a crash in the next minute doesn't lose the torrent.
         tb_torrent_save(session.raw, id.c)
@@ -142,6 +149,16 @@ public actor TorrentEngine {
     /// Reads a .torrent file without adding it.
     public static func inspect(_ data: Data) throws -> TorrentContents {
         try inspect(data, TB_SOURCE_TORRENT, as: .file(data))
+    }
+
+    /// The files in a torrent that isn't added yet, whatever it comes from.
+    public func contents(of source: TorrentSource) async throws -> TorrentContents {
+        switch source {
+        case .file(let data): try Self.inspect(data)
+        case .resolved(let data): try Self.inspect(data, TB_SOURCE_SNAPSHOT, as: source)
+        case .magnet(let uri): try await resolve(magnet: uri)
+        case .web(let url): try Self.inspect(try await TorrentFileDownload.data(from: url))
+        }
     }
 
     /// Fetches a magnet link's file list from its peers without downloading any

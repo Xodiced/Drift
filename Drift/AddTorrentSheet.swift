@@ -15,7 +15,8 @@ struct AddTorrentSheet: View {
     @State private var contents: TorrentContents?
     @State private var skipped: Set<Int> = []
     @State private var fetch: Task<Void, Never>?
-    @State private var isAdding = false
+    /// Set while adding, which for a web address takes as long as the download.
+    @State private var adding: Task<Void, Never>?
     @State private var volume: Volume?
     @State private var error: String?
 
@@ -24,6 +25,7 @@ struct AddTorrentSheet: View {
         _link = State(initialValue: pending.source == nil ? pending.title : "")
     }
 
+    private var isAdding: Bool { adding != nil }
     private var source: TorrentSource? { pending.source ?? TorrentSource(text: link) }
     private var destination: URL { folder ?? model.downloadFolder }
     private var selectedSize: Int64 { contents?.size(skipping: skipped) ?? 0 }
@@ -40,8 +42,10 @@ struct AddTorrentSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
                 if pending.source == nil {
-                    TextField("Magnet link", text: $link, prompt: Text("magnet:?xt=… or info-hash"), axis: .vertical)
+                    TextField("Link", text: $link, prompt: Text("Magnet link or web address of a .torrent file"),
+                              axis: .vertical)
                         .lineLimit(1...4)
+                        .disabled(isAdding)
                 } else {
                     LabeledContent("Torrent", value: contents?.name ?? pending.title)
                 }
@@ -81,7 +85,10 @@ struct AddTorrentSheet: View {
         }
         .onChange(of: destination) { volume = Volume.containing(destination) }
         .onChange(of: link) { forgetFiles() }
-        .onDisappear { fetch?.cancel() }
+        .onDisappear {
+            fetch?.cancel()
+            adding?.cancel()
+        }
     }
 
     // MARK: Files
@@ -111,21 +118,33 @@ struct AddTorrentSheet: View {
             } footer: {
                 sizeSummary
             }
-        } else if case .magnet(let uri) = source {
+        } else if let source, let progress = progressText(for: source) {
             // Asks first: fetching the list connects to strangers, which opening a
             // link from a web page shouldn't do by itself.
             HStack {
-                if fetch == nil {
+                if isAdding {
+                    ProgressView().controlSize(.small)
+                    Text("Adding…")
+                } else if fetch == nil {
                     Text("Choose files before downloading")
                     Spacer()
-                    Button("Get File List") { fetchFiles(uri) }
+                    Button("Get File List") { fetchFiles(source) }
                 } else {
                     ProgressView().controlSize(.small)
-                    Text("Getting the file list from peers…")
+                    Text(progress)
                     Spacer()
                     Button("Stop") { forgetFiles() }
                 }
             }
+        }
+    }
+
+    /// nil if the file list doesn't need fetching.
+    private func progressText(for source: TorrentSource) -> String? {
+        switch source {
+        case .magnet: "Getting the file list from peers…"
+        case .web: "Downloading the .torrent file…"
+        case .file, .resolved: nil
         }
     }
 
@@ -152,11 +171,11 @@ struct AddTorrentSheet: View {
         return String(path.dropFirst(name.count + 1))
     }
 
-    private func fetchFiles(_ uri: String) {
+    private func fetchFiles(_ source: TorrentSource) {
         error = nil
         fetch = Task {
             do {
-                let found = try await store.resolve(magnet: uri)
+                let found = try await store.contents(of: source)
                 if Task.isCancelled { return }
                 contents = found
             } catch {
@@ -180,17 +199,21 @@ struct AddTorrentSheet: View {
     private func add() {
         guard let source = contents?.source ?? source else { return }
         let options = AddOptions(folder: destination, paused: !startNow, sequential: sequential, skippedFiles: skipped)
-        isAdding = true
-        Task {
+        error = nil
+        adding = Task {
             // Let an unfinished fetch end first, or this would count as a duplicate.
             fetch?.cancel()
             await fetch?.value
             fetch = nil
+            if Task.isCancelled { return }
             do {
                 try await store.add(source, options: options)
                 dismiss()
-            } catch { self.error = error.localizedDescription }
-            isAdding = false
+            } catch {
+                if Task.isCancelled { return }
+                self.error = error.localizedDescription
+            }
+            adding = nil
         }
     }
 }

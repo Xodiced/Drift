@@ -35,8 +35,8 @@ public final class TorrentStore {
     public func add(_ source: TorrentSource, options: AddOptions) async throws {
         try await engine.add(source, options: options)
     }
-    public func resolve(magnet: String) async throws -> TorrentContents {
-        try await engine.resolve(magnet: magnet)
+    public func contents(of source: TorrentSource) async throws -> TorrentContents {
+        try await engine.contents(of: source)
     }
     public func remove(_ ids: some Sequence<UUID>, trashFiles: Bool) {
         perform(ids) { await $0.remove($1, trashFiles: trashFiles) }

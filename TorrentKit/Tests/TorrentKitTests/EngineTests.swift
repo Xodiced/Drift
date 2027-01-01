@@ -569,7 +569,7 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
     func testParsesTextSources() {
         XCTAssertEqual(TorrentSource(text: " \(Fixture.infoHash)\n"), .magnet("magnet:?xt=urn:btih:\(Fixture.infoHash)"))
         XCTAssertNotNil(TorrentSource(text: "MAGNET:?xt=urn:btih:\(Fixture.infoHash)"))
-        XCTAssertNil(TorrentSource(text: "https://example.com"))
+        XCTAssertNil(TorrentSource(text: "example.com"))
         XCTAssertNil(TorrentSource(text: ""))
     }
 }

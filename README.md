@@ -12,8 +12,8 @@ has no UI tests. The name, icon and `com.example.Drift` identifier are placehold
 ## Features
 
 **Adding torrents**
-- Magnet links, `.torrent` files, and drag and drop
-- Choose which files to download before you start, including for magnet links
+- Magnet links, `.torrent` files, web addresses of `.torrent` files, and drag and drop
+- Choose which files to download before you start, including for links
 - Watch a folder and add new `.torrent` files automatically, optionally moving them to the Trash afterward
 - Make Drift the default app for magnet links and `.torrent` files from Settings
 
@@ -88,7 +88,7 @@ swift test
 | `TorrentKit/Sources/TorrentKit/` | `TorrentEngine` (actor), `TorrentStore` (observable, for SwiftUI), `FolderWatcher`, models, persistence |
 | `TorrentKit/Sources/CTorrentBridge/` | C++ behind a plain C header. The only code that touches libtorrent. |
 | `TorrentKit/Tests/` | Engine and logic tests |
-| `Config/Info.plist` | Magnet links, `.torrent` files, local network prompt |
+| `Config/Info.plist` | Magnet links, `.torrent` files, local network prompt, plain `http://` downloads |
 
 Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.events` →
 `TorrentStore` → views. Commands go back down as calls on the engine.
@@ -104,7 +104,9 @@ Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.
   so removing a torrent doesn't make it come back.
 - **Speed limits** come from `SpeedSettings`, which merges the normal limits, slow mode and its schedule.
   Peers on your local network are not limited; libtorrent leaves them out by default.
-- **Fetching a magnet link's file list** connects to its peers, so it only happens when you ask.
+- **Fetching a link's file list** connects to its peers or website, so it only happens when you ask.
+- **Web addresses** may be plain `http://`, which `Info.plist` allows. Drift doesn't have your browser's
+  sign-ins, so files that need one have to be downloaded in the browser.
 - **Notifications** that arrive within a second of each other are merged. Torrents restored at launch
   don't trigger any.
 - **The seeding limit** pauses a torrent once it reaches the ratio. Resuming it lets it seed past the limit,
