@@ -139,5 +139,5 @@ The App Sandbox is off; turning it on also requires security-scoped bookmarks fo
 
 ## License
 
-Drift, including `TorrentKit`, is available under the [MIT License](LICENSE). libtorrent is a separate
-project with its own license.
+Drift, including `TorrentKit`, is available under the [BSD 3-Clause License](LICENSE). libtorrent is a
+separate project with its own license.
