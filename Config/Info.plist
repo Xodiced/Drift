@@ -31,7 +31,7 @@
 		</dict>
 	</array>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Xodice. Available under the MIT License.</string>
+	<string>Copyright © 2027 Xodice. Available under the MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Drift connects to peers on your local network and asks your router to open a port.</string>
 	<key>UTExportedTypeDeclarations</key>
