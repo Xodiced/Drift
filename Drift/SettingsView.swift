@@ -63,6 +63,20 @@ private struct GeneralSettings: View {
                 Text("Drag torrents in the list to choose what downloads next.")
             }
             Section {
+                Toggle("Stop seeding at a set ratio", isOn: $model.seeding.stops)
+                // Shown even while off, so the ratio can be set before it takes effect.
+                LabeledContent("Ratio") {
+                    TextField("Ratio", value: seedRatio, format: .number.precision(.fractionLength(0...2)))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 60)
+                }
+            } header: {
+                Text("Seeding")
+            } footer: {
+                Text("At 2, a torrent is paused once it has uploaded twice what it downloaded. Resume it to keep seeding.")
+            }
+            Section {
                 ForEach(LinkKind.allCases) { DefaultAppRow(kind: $0) }
             } header: {
                 Text("Open with Drift")
@@ -88,6 +102,10 @@ private struct GeneralSettings: View {
                 }
             }
         }
+    }
+
+    private var seedRatio: Binding<Double> {
+        Binding { model.seeding.ratio } set: { model.seeding.ratio = min(max($0, 0), 1000) }
     }
 
     /// Turning it on without a folder asks for one, and stays off if that is cancelled.

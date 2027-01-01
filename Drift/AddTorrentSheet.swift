@@ -195,12 +195,12 @@ struct AddTorrentSheet: View {
     }
 }
 
-@MainActor func chooseFolder(startingAt url: URL) -> URL? {
+@MainActor func chooseFolder(startingAt url: URL, prompt: String = "Choose") -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.directoryURL = url
-    panel.prompt = "Choose"
+    panel.prompt = prompt
     return panel.runModal() == .OK ? panel.url : nil
 }

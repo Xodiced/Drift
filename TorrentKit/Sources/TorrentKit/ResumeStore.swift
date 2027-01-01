@@ -1,6 +1,7 @@
 import Foundation
 
-/// On-disk state: one `<uuid>.fastresume` per torrent, plus the DHT routing table.
+/// On-disk state: one `<uuid>.fastresume` per torrent, plus the DHT routing table,
+/// the queue order, and which torrents may seed past the ratio limit.
 /// A resume file is self-contained (metadata, save path, paused state, stats),
 /// so the directory is the library and there is no index to fall out of sync.
 struct ResumeStore: Sendable {
@@ -10,6 +11,7 @@ struct ResumeStore: Sendable {
     private var session: URL { directory.appendingPathComponent("session.state") }
 
     private var queue: URL { directory.appendingPathComponent("queue.json") }
+    private var unlimited: URL { directory.appendingPathComponent("unlimited.json") }
 
     init(directory: URL) throws {
         self.directory = directory
@@ -39,6 +41,11 @@ struct ResumeStore: Sendable {
     func delete(_ id: UUID) { try? FileManager.default.removeItem(at: url(id)) }
 
     func saveQueue(_ order: [UUID]) { try? JSONEncoder().encode(order).write(to: queue, options: .atomic) }
+
+    func loadUnlimited() -> Set<UUID> {
+        (try? JSONDecoder().decode(Set<UUID>.self, from: Data(contentsOf: unlimited))) ?? []
+    }
+    func saveUnlimited(_ ids: Set<UUID>) { try? JSONEncoder().encode(ids).write(to: unlimited, options: .atomic) }
 
     func loadSession() -> Data? { try? Data(contentsOf: session) }
     func saveSession(_ data: Data) throws { try data.write(to: session, options: .atomic) }

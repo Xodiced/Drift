@@ -84,7 +84,9 @@ typedef enum {
     TB_EVENT_FINISHED,        // id; only for downloads completed in this session
     TB_EVENT_RESUME_DATA,     // id, data, data_len
     TB_EVENT_ERROR,           // id, message
-    TB_EVENT_DELETE_FAILED,   // id, message
+    TB_EVENT_REMOVED,         // id; libtorrent is done with the torrent's files
+    TB_EVENT_MOVED,           // id
+    TB_EVENT_MOVE_FAILED,     // id, message
     TB_EVENT_LISTENING,       // port
     TB_EVENT_LISTEN_FAILED,   // message
 } tb_event_type;
@@ -183,7 +185,11 @@ bool tb_inspect(tb_source source, const uint8_t *data, size_t len,
 /// The torrent with its metadata and known peers, for TB_SOURCE_SNAPSHOT.
 void tb_torrent_snapshot(tb_session *s, tb_id id, tb_data_fn fn, void *ctx);
 void tb_torrent_set_queue_position(tb_session *s, tb_id id, int32_t position);
-bool tb_torrent_remove(tb_session *s, tb_id id, bool delete_files);
+/// Keeps the downloaded files. TB_EVENT_REMOVED follows once they are closed.
+bool tb_torrent_remove(tb_session *s, tb_id id);
+/// Moves the files to another folder, without replacing any already there.
+/// Answered by TB_EVENT_MOVED or TB_EVENT_MOVE_FAILED, unless this returns false.
+bool tb_torrent_move(tb_session *s, tb_id id, const char *folder);
 void tb_torrent_pause(tb_session *s, tb_id id);
 void tb_torrent_resume(tb_session *s, tb_id id);
 void tb_torrent_recheck(tb_session *s, tb_id id);

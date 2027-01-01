@@ -101,6 +101,8 @@ struct TorrentTable: View {
         .disabled(unfinished(ids).isEmpty)
         Divider()
         Button("Show in Finder") { reveal(ids) }
+        Button("Move To…") { move(ids) }
+            .disabled(ids.contains { store[$0]?.state == .moving })
         if ids.count == 1, let id = ids.first {
             Button("Copy Magnet Link") {
                 Task {
@@ -121,6 +123,12 @@ struct TorrentTable: View {
 
     private func unfinished(_ ids: Set<UUID>) -> [Torrent] {
         ids.compactMap { store[$0] }.filter { $0.queuePosition != nil }
+    }
+
+    private func move(_ ids: Set<UUID>) {
+        guard let current = ids.compactMap({ store[$0] }).first?.savePath,
+              let folder = chooseFolder(startingAt: current, prompt: "Move") else { return }
+        store.move(ids, to: folder)
     }
 
     private func reveal(_ ids: Set<UUID>) {

@@ -21,14 +21,28 @@ public actor TorrentEngine {
     /// Torrents that exist only to fetch a magnet link's file list. Never shown or saved.
     private var previews: Set<UUID> = []
     private var fetchedPreviews: Set<UUID> = []
-    private var queuePositions: [UUID: Int] = [:]
+    /// As libtorrent last reported them.
+    private var torrents: [UUID: Torrent] = [:]
     private var savedQueue: [UUID] = []
+    /// Torrents the user resumed past the seeding limit.
+    private var unlimited: Set<UUID> = []
+    /// Where torrents are being moved to.
+    private var moving: [UUID: URL] = [:]
+    /// Torrents to remove, and their files to trash, once they have been moved.
+    private var trashAfterMove: Set<UUID> = []
+    /// Files of removed torrents, waiting for libtorrent to close them.
+    private var closing: [UUID: DownloadedFiles] = [:]
+    private let trash: @Sendable (URL) throws -> Void
 
     public static var libtorrentVersion: String { String(cString: tb_libtorrent_version()) }
 
-    /// - Parameter directory: where resume data and session state are kept.
-    public init(directory: URL, settings: EngineSettings = .init()) throws {
+    /// - Parameters:
+    ///   - directory: where resume data and session state are kept.
+    ///   - trash: moves a file or folder to the Trash.
+    public init(directory: URL, settings: EngineSettings = .init(),
+                trash: @escaping @Sendable (URL) throws -> Void) throws {
         self.store = try ResumeStore(directory: directory)
+        self.trash = trash
         self.settings = settings
         (events, continuation) = AsyncStream.makeStream()
     }
@@ -43,6 +57,7 @@ public actor TorrentEngine {
         }
         self.session = session
 
+        unlimited = store.loadUnlimited()
         for saved in store.loadAll() {
             do {
                 try session.add(saved.id, TB_SOURCE_RESUME, saved.data)
@@ -63,18 +78,24 @@ public actor TorrentEngine {
     }
 
     /// Saves everything and closes the session. Await this before the process exits.
+    /// Files being moved are finished first, however long that takes: stopping
+    /// halfway would leave the torrent pointing at the wrong folder.
     public func shutdown(timeout: Duration = .seconds(10)) async {
         ticker?.cancel()
         ticker = nil
         guard let session else { return }
         // Pausing the session leaves each torrent's own paused flag untouched.
         tb_session_pause(session.raw)
-        for id in previews { tb_torrent_remove(session.raw, id.c, false) }
+        for id in previews { tb_torrent_remove(session.raw, id.c) }
+        while !moving.isEmpty {
+            drain()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         tb_session_post_updates(session.raw)
         tb_session_save_all(session.raw)
 
         let deadline = ContinuousClock.now + timeout
-        while tb_session_pending_saves(session.raw) > 0, ContinuousClock.now < deadline {
+        while tb_session_pending_saves(session.raw) > 0 || !closing.isEmpty, ContinuousClock.now < deadline {
             drain()
             try? await Task.sleep(for: .milliseconds(20))
         }
@@ -83,13 +104,21 @@ public actor TorrentEngine {
         saveQueue()
         self.session = nil
         session.close()
+        for files in closing.values { moveToTrash(files) }
+        closing = [:]
         continuation.finish()
     }
 
     public func apply(_ settings: EngineSettings) {
+        let limitChanged = settings.seedRatioLimit != self.settings.seedRatioLimit
         self.settings = settings
         guard let session else { return }
         withCSettings(settings) { tb_session_apply(session.raw, $0) }
+        if limitChanged {
+            // A new limit applies to everything, whatever was resumed under the old one.
+            setUnlimited([])
+            stopSeeding(Array(torrents.values))
+        }
     }
 
     // MARK: Torrents
@@ -125,7 +154,7 @@ public actor TorrentEngine {
         defer {
             previews.remove(id)
             fetchedPreviews.remove(id)
-            if let session { tb_torrent_remove(session.raw, id.c, false) }
+            if let session { tb_torrent_remove(session.raw, id.c) }
         }
         while !fetchedPreviews.contains(id) {
             try await Task.sleep(for: .milliseconds(100))
@@ -136,16 +165,44 @@ public actor TorrentEngine {
         return try Self.inspect(snapshot, TB_SOURCE_SNAPSHOT, as: .resolved(snapshot))
     }
 
-    /// - Parameter deleteFiles: permanently deletes the downloaded data, not to the Trash.
-    public func remove(_ id: UUID, deleteFiles: Bool) {
-        guard let session, tb_torrent_remove(session.raw, id.c, deleteFiles) else { return }
+    /// - Parameter trashFiles: also moves the downloaded files to the Trash.
+    public func remove(_ id: UUID, trashFiles: Bool) {
+        guard let session else { return }
+        if trashFiles, moving[id] != nil {
+            // Until the move ends, the files are in two places.
+            trashAfterMove.insert(id)
+            return
+        }
+        let files = trashFiles ? torrents[id].map {
+            DownloadedFiles(folder: $0.savePath, paths: details(for: id).files.map(\.path))
+        } : nil
+        guard tb_torrent_remove(session.raw, id.c) else { return }
+        // A magnet link without metadata has no files, and nothing to wait for.
+        if let files, !files.paths.isEmpty { closing[id] = files }
         store.delete(id)
-        queuePositions[id] = nil
+        torrents[id] = nil
+        moving[id] = nil
+        trashAfterMove.remove(id)
+        setUnlimited(unlimited.subtracting([id]))
         continuation.yield(.removed(id))
     }
 
+    /// Moves the downloaded files to another folder, where the torrent carries on.
+    /// Never replaces a file that is already there.
+    public func move(_ id: UUID, to folder: URL) {
+        guard let session, let torrent = torrents[id], moving[id] == nil,
+              folder.resolvingSymlinksInPath().path != torrent.savePath.resolvingSymlinksInPath().path,
+              tb_torrent_move(session.raw, id.c, folder.path) else { return }
+        moving[id] = folder
+        continuation.yield(.updated([shown(torrent)]))
+    }
+
     public func pause(_ id: UUID) { change(id) { tb_torrent_pause($0, $1) } }
-    public func resume(_ id: UUID) { change(id) { tb_torrent_resume($0, $1) } }
+    /// Resuming a torrent that reached the seeding limit lets it seed past it.
+    public func resume(_ id: UUID) {
+        if let torrent = torrents[id], reachedSeedingLimit(torrent) { setUnlimited(unlimited.union([id])) }
+        change(id) { tb_torrent_resume($0, $1) }
+    }
     public func recheck(_ id: UUID) { change(id) { tb_torrent_recheck($0, $1) } }
     public func reannounce(_ id: UUID) { change(id) { tb_torrent_reannounce($0, $1) } }
     public func setSequential(_ on: Bool, for id: UUID) {
@@ -234,10 +291,62 @@ public actor TorrentEngine {
     }
 
     private func saveQueue() {
-        let order = queuePositions.sorted { $0.value < $1.value }.map(\.key)
+        let order = torrents.values.filter { $0.queuePosition != nil }
+            .sorted { $0.queueOrder < $1.queueOrder }.map(\.id)
         guard order != savedQueue else { return }
         savedQueue = order
         store.saveQueue(order)
+    }
+
+    private func reachedSeedingLimit(_ torrent: Torrent) -> Bool {
+        guard let limit = settings.seedRatioLimit else { return false }
+        return torrent.isComplete && torrent.ratio >= limit
+    }
+
+    private func stopSeeding(_ torrents: [Torrent]) {
+        for torrent in torrents where !unlimited.contains(torrent.id) && reachedSeedingLimit(torrent) {
+            switch torrent.state {
+            case .seeding, .finished, .queued: change(torrent.id) { tb_torrent_pause($0, $1) }
+            default: break
+            }
+        }
+    }
+
+    private func setUnlimited(_ ids: Set<UUID>) {
+        guard ids != unlimited else { return }
+        unlimited = ids
+        store.saveUnlimited(ids)
+    }
+
+    /// The torrent as the user should see it. libtorrent doesn't report moves as a state.
+    private func shown(_ torrent: Torrent) -> Torrent {
+        guard moving[torrent.id] != nil else { return torrent }
+        var torrent = torrent
+        torrent.state = .moving
+        return torrent
+    }
+
+    private func finishMove(_ id: UUID, error: String? = nil) {
+        guard let folder = moving.removeValue(forKey: id), var torrent = torrents[id] else { return }
+        if let error {
+            continuation.yield(.warning("Couldn't move “\(torrent.name)”: \(error)"))
+        } else {
+            // The next status may be a while away if the torrent is paused.
+            torrent.savePath = folder
+            torrents[id] = torrent
+            if let session { tb_torrent_save(session.raw, id.c) }
+        }
+        continuation.yield(.updated([torrent]))
+        if trashAfterMove.remove(id) != nil { remove(id, trashFiles: true) }
+    }
+
+    private func moveToTrash(_ files: DownloadedFiles) {
+        for item in files.items() {
+            do { try trash(item) } catch {
+                continuation.yield(.warning(
+                    "Couldn't move “\(item.lastPathComponent)” to the Trash: \(error.localizedDescription)"))
+            }
+        }
     }
 
     private func change(_ id: UUID, _ body: (OpaquePointer, tb_id) -> Void) {
@@ -278,6 +387,8 @@ public actor TorrentEngine {
         var torrents: [Torrent] = []
         var saves: [(UUID, Data)] = []
         var metadata: [UUID] = []
+        var removed: [UUID] = []
+        var moves: [(id: UUID, error: String?)] = []
         var events: [TorrentEvent] = []
     }
 
@@ -303,8 +414,12 @@ public actor TorrentEngine {
                     batch.pointee.events.append(.failed(id, message))
                 case TB_EVENT_LISTENING:
                     batch.pointee.events.append(.listening(port: Int(event.port)))
-                case TB_EVENT_DELETE_FAILED:
-                    batch.pointee.events.append(.warning("Couldn't delete files: \(message)"))
+                case TB_EVENT_REMOVED:
+                    batch.pointee.removed.append(id)
+                case TB_EVENT_MOVED:
+                    batch.pointee.moves.append((id, nil))
+                case TB_EVENT_MOVE_FAILED:
+                    batch.pointee.moves.append((id, message))
                 case TB_EVENT_LISTEN_FAILED:
                     batch.pointee.events.append(.warning(message))
                 default: break
@@ -324,7 +439,7 @@ public actor TorrentEngine {
                 }
             }
         }
-        for torrent in batch.torrents { queuePositions[torrent.id] = torrent.queuePosition }
+        for torrent in batch.torrents { torrents[torrent.id] = torrent }
 
         for (id, data) in batch.saves {
             do { try store.save(data, for: id) } catch {
@@ -334,8 +449,13 @@ public actor TorrentEngine {
         // Save as soon as a magnet link resolves, so it never has to resolve twice.
         for id in batch.metadata { tb_torrent_save(session.raw, id.c) }
 
-        if !batch.torrents.isEmpty { continuation.yield(.updated(batch.torrents)) }
+        if !batch.torrents.isEmpty { continuation.yield(.updated(batch.torrents.map(shown))) }
         for event in batch.events { continuation.yield(event) }
+        for move in batch.moves { finishMove(move.id, error: move.error) }
+        for id in batch.removed {
+            if let files = closing.removeValue(forKey: id) { moveToTrash(files) }
+        }
+        stopSeeding(batch.torrents)
     }
 }
 

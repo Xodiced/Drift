@@ -21,6 +21,9 @@ has no UI tests. The name, icon and `com.example.Drift` identifier are placehold
 - Sortable list with search and filters for downloading, seeding, completed, paused and failed torrents
 - Drag to change the queue order, with limits on active downloads and seeds
 - Download in order, so you can open files sooner
+- Stop seeding automatically at a ratio you choose
+- Move a download to another folder, and it carries on from there
+- Remove a torrent and keep its files, or move them to the Trash
 - Inspector with files and their priorities, peers, and trackers
 - Torrents and queue order are kept when you relaunch
 
@@ -104,8 +107,11 @@ Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.
 - **Fetching a magnet link's file list** connects to its peers, so it only happens when you ask.
 - **Notifications** that arrive within a second of each other are merged. Torrents restored at launch
   don't trigger any.
-- **Delete Files Permanently** skips the Trash. Drift asks first.
-- **Quitting** waits up to 10 seconds for state to be saved.
+- **The seeding limit** pauses a torrent once it reaches the ratio. Resuming it lets it seed past the limit,
+  until you change the limit. Those torrents are listed in `unlimited.json`.
+- **Move Files to Trash** moves the torrent's whole folder, or only its own files if you keep others in there.
+- **Moving a download** never replaces files: if one with the same name is in the new folder, nothing moves.
+- **Quitting** waits for files that are being moved, then up to 10 seconds for state to be saved.
 
 ## Before shipping to other people
 
