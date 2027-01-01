@@ -21,26 +21,33 @@ public actor NetworkMonitor {
                               hasVPN: Self.hasVPN())
     }
 
-    private func run() async throws -> String {
+    /// Process isn't marked as safe to share on macOS. Waiting for one on a thread
+    /// and terminating it from another is fine.
+    private struct Running: @unchecked Sendable {
         let process = Process()
+        let output = Pipe()
+    }
+
+    private func run() async throws -> String {
+        let running = Running()
+        let process = running.process
         process.executableURL = command
         // One sample: totals per process, as exact numbers, leaving out loopback.
         process.arguments = ["-P", "-x", "-n", "-t", "external", "-J", "bytes_in,bytes_out", "-L", "1"]
-        let output = Pipe()
-        process.standardOutput = output
+        process.standardOutput = running.output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         try process.run()
         let timeout = Task {
             try await Task.sleep(for: .seconds(4))
-            process.terminate()
+            running.process.terminate()
         }
         defer { timeout.cancel() }
         // Reading blocks until the process is done, so keep it off the shared threads.
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
-                process.waitUntilExit()
+                let data = (try? running.output.fileHandleForReading.readToEnd()) ?? Data()
+                running.process.waitUntilExit()
                 continuation.resume(returning: String(decoding: data, as: UTF8.self))
             }
         }
