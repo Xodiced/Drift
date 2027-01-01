@@ -69,13 +69,32 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
 
     /// Loopback only: tests never touch the real network.
-    private func makeEngine(_ name: String) throws -> TorrentEngine {
+    private func makeEngine(_ name: String, seedRatioLimit: Double? = nil) throws -> TorrentEngine {
         var settings = EngineSettings()
         settings.listenInterfaces = "127.0.0.1:0"
         settings.enableDHT = false
         settings.enableLocalDiscovery = false
         settings.enablePortMapping = false
-        return try TorrentEngine(directory: root.appendingPathComponent(name), settings: settings)
+        settings.seedRatioLimit = seedRatioLimit
+        let trash = try dir("trash")
+        return try TorrentEngine(directory: root.appendingPathComponent(name), settings: settings) {
+            try FileManager.default.moveItem(at: $0, to: trash.appendingPathComponent($0.lastPathComponent))
+        }
+    }
+
+    private func contents(_ name: String) -> [String] {
+        ((try? FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent(name).path)) ?? []).sorted()
+    }
+
+    /// An engine already seeding the fixture from "data".
+    private func seeding(_ engine: TorrentEngine) async throws -> (Recorder, UUID) {
+        let data = try dir("data")
+        try Fixture.write(to: data)
+        let log = Recorder(engine)
+        try await engine.start()
+        let id = try await engine.add(.file(Fixture.torrent), options: AddOptions(folder: data))
+        try await log.wait("seeding") { $0.torrents[id]?.state == .seeding }
+        return (log, id)
     }
 
     private func dir(_ name: String) throws -> URL {
@@ -169,20 +188,194 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
         await engine.shutdown()
     }
 
-    func testRemoveDeletesDataAndStaysGone() async throws {
-        let data = try dir("data")
-        try Fixture.write(to: data)
+    // MARK: Trash
+
+    private let fixtureFiles = ["Fixture", "Fixture/a.bin", "Fixture/b.bin", "Fixture/c.txt"]
+
+    func testRemoveMovesDataToTrashAndStaysGone() async throws {
+        let engine = try makeEngine("engine")
+        let (log, id) = try await seeding(engine)
+        await engine.remove(id, trashFiles: true)
+        try await log.wait("trashed") { _ in self.contents("trash") == self.fixtureFiles }
+        XCTAssertEqual(contents("data"), [])
+        await engine.shutdown()
+        XCTAssertEqual(contents("engine/Torrents"), [])
+    }
+
+    func testRemoveCanKeepFiles() async throws {
+        let engine = try makeEngine("engine")
+        let (_, id) = try await seeding(engine)
+        await engine.remove(id, trashFiles: false)
+        await engine.shutdown()
+        XCTAssertEqual(contents("data"), fixtureFiles)
+        XCTAssertEqual(contents("trash"), [])
+    }
+
+    func testTrashLeavesOtherFilesAlone() async throws {
+        let engine = try makeEngine("engine")
+        let (_, id) = try await seeding(engine)
+        try Data("mine".utf8).write(to: root.appendingPathComponent("data/Fixture/notes.txt"))
+        await engine.remove(id, trashFiles: true)
+        // Quitting straight away must not leave the files behind.
+        await engine.shutdown()
+        XCTAssertEqual(contents("data"), ["Fixture", "Fixture/notes.txt"])
+        XCTAssertEqual(contents("trash"), ["a.bin", "b.bin", "c.txt"])
+    }
+
+    func testFailedTrashKeepsFilesAndSaysSo() async throws {
+        let engine = try makeEngine("engine")
+        let (log, id) = try await seeding(engine)
+        _ = try dir("trash/Fixture") // makes the stand-in Trash refuse
+        await engine.remove(id, trashFiles: true)
+        try await log.wait("warning") { $0.problems.contains { $0.contains("to the Trash") } }
+        XCTAssertEqual(contents("data"), fixtureFiles)
+        await engine.shutdown()
+    }
+
+    // MARK: Moving
+
+    func testMoveKeepsSeedingAndSurvivesRestart() async throws {
+        let first = try makeEngine("engine")
+        let (log, id) = try await seeding(first)
+        let folder = try dir("moved")
+        await first.move(id, to: folder)
+        try await log.wait("moved") { $0.torrents[id]?.savePath.path == folder.path && $0.torrents[id]?.state == .seeding }
+        XCTAssertEqual(contents("moved"), fixtureFiles)
+        XCTAssertEqual(contents("data"), [])
+        await first.move(id, to: folder) // already there
+        // Quitting right after asking must finish the move first.
+        let last = try dir("last")
+        await first.move(id, to: last)
+        await first.shutdown()
+        let problems = await log.problems
+        XCTAssertEqual(problems, [])
+        XCTAssertEqual(contents("last"), fixtureFiles)
+
+        let second = try makeEngine("engine")
+        let log2 = Recorder(second)
+        try await second.start()
+        try await log2.wait("restored") { $0.torrents[id]?.state == .seeding }
+        let path = await log2.torrents[id]?.savePath.path
+        XCTAssertEqual(path, last.path)
+        await second.shutdown()
+    }
+
+    func testMoveNeverReplacesFiles() async throws {
+        let engine = try makeEngine("engine")
+        let (log, id) = try await seeding(engine)
+        let folder = try dir("taken")
+        _ = try dir("taken/Fixture")
+        let existing = folder.appendingPathComponent("Fixture/b.bin")
+        try Data("mine".utf8).write(to: existing)
+        await engine.move(id, to: folder)
+        try await log.wait("refused") { $0.problems.contains { $0.contains("same name") } }
+        XCTAssertEqual(try Data(contentsOf: existing), Data("mine".utf8))
+        XCTAssertEqual(contents("data"), fixtureFiles)
+        try await log.wait("still seeding") { $0.torrents[id]?.state == .seeding }
+        let path = await log.torrents[id]?.savePath.lastPathComponent
+        XCTAssertEqual(path, "data")
+        await engine.shutdown()
+    }
+
+    func testMovePausedDownloadAndMagnet() async throws {
         let engine = try makeEngine("engine")
         let log = Recorder(engine)
         try await engine.start()
-        let id = try await engine.add(.file(Fixture.torrent), options: AddOptions(folder: data))
-        try await log.wait("seeding") { $0.torrents[id]?.state == .seeding }
-        await engine.remove(id, deleteFiles: true)
-        let folder = data.appendingPathComponent("Fixture").path
-        try await log.wait("deleted") { _ in !FileManager.default.fileExists(atPath: folder) }
+        let folder = try dir("moved")
+        let paused = try await engine.add(.file(Fixture.torrent), options: AddOptions(folder: dir("data"), paused: true))
+        let magnet = try await engine.add(.magnet("magnet:?xt=urn:btih:" + String(repeating: "1", count: 40)),
+                                          options: AddOptions(folder: dir("data")))
+        for id in [paused, magnet] {
+            try await log.wait("added") { $0.torrents[id] != nil }
+            await engine.move(id, to: folder)
+            try await log.wait("moved") { $0.torrents[id]?.savePath.path == folder.path }
+        }
+        let state = await log.torrents[paused]?.state
+        XCTAssertEqual(state, .paused)
         await engine.shutdown()
-        let left = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("engine/Torrents").path)
-        XCTAssertEqual(left, [])
+    }
+
+    func testTrashDuringMove() async throws {
+        let engine = try makeEngine("engine")
+        let (log, id) = try await seeding(engine)
+        await engine.move(id, to: try dir("moved"))
+        await engine.remove(id, trashFiles: true)
+        try await log.wait("trashed") { _ in self.contents("trash") == self.fixtureFiles }
+        XCTAssertEqual(contents("moved") + contents("data"), [])
+        await engine.shutdown()
+        XCTAssertEqual(contents("engine/Torrents"), [])
+    }
+
+    // MARK: Seeding limit
+
+    func testSeedingStopsAtRatio() async throws {
+        let seeder = try makeEngine("engine", seedRatioLimit: 0.9)
+        let (log, id) = try await seeding(seeder)
+        try await log.wait("listening") { $0.port != nil }
+        let port = await log.port!
+        let leecher = try makeEngine("leecher")
+        let log2 = Recorder(leecher)
+        try await leecher.start()
+        let copy = try await leecher.add(.magnet("magnet:?xt=urn:btih:\(Fixture.infoHash)&x.pe=127.0.0.1:\(port)"),
+                                         options: AddOptions(folder: dir("downloads")))
+        try await log2.wait("download") { $0.torrents[copy]?.isComplete == true }
+        try await log.wait("stopped") { $0.torrents[id]?.state == .paused }
+        let ratio = await log.torrents[id]!.ratio
+        XCTAssertGreaterThanOrEqual(ratio, 0.9)
+        let other = await log2.torrents[copy]?.state
+        XCTAssertEqual(other, .seeding, "no limit there")
+        await leecher.shutdown()
+        await seeder.shutdown()
+    }
+
+    func testResumingSeedsPastTheLimitUntilItChanges() async throws {
+        let first = try makeEngine("engine")
+        let (log, id) = try await seeding(first)
+        var settings = EngineSettings()
+        settings.listenInterfaces = "127.0.0.1:0"
+        settings.enableDHT = false
+        settings.enableLocalDiscovery = false
+        settings.enablePortMapping = false
+        settings.seedRatioLimit = 0
+        await first.apply(settings)
+        try await log.wait("stopped") { $0.torrents[id]?.state == .paused }
+        await first.resume(id)
+        try await log.wait("resumed") { $0.torrents[id]?.state == .seeding }
+        try await Task.sleep(for: .seconds(2))
+        var state = await log.torrents[id]?.state
+        XCTAssertEqual(state, .seeding)
+        await first.shutdown()
+
+        let second = try makeEngine("engine", seedRatioLimit: 0)
+        let log2 = Recorder(second)
+        try await second.start()
+        try await log2.wait("restored") { $0.torrents[id]?.state == .seeding }
+        try await Task.sleep(for: .seconds(2))
+        state = await log2.torrents[id]?.state
+        XCTAssertEqual(state, .seeding, "remembered across a relaunch")
+        settings.downloadLimit = 1000
+        await second.apply(settings)
+        try await Task.sleep(for: .milliseconds(500))
+        state = await log2.torrents[id]?.state
+        XCTAssertEqual(state, .seeding, "other settings don't matter")
+        settings.seedRatioLimit = nil
+        await second.apply(settings)
+        settings.seedRatioLimit = 0
+        await second.apply(settings)
+        try await log2.wait("new limit") { $0.torrents[id]?.state == .paused }
+        await second.shutdown()
+    }
+
+    func testUnfinishedDownloadIgnoresSeedingLimit() async throws {
+        let engine = try makeEngine("engine", seedRatioLimit: 0)
+        let log = Recorder(engine)
+        try await engine.start()
+        let id = try await engine.add(.file(Fixture.torrent), options: AddOptions(folder: dir("downloads")))
+        try await log.wait("downloading") { $0.torrents[id]?.state == .downloading }
+        try await Task.sleep(for: .milliseconds(1500))
+        let state = await log.torrents[id]?.state
+        XCTAssertEqual(state, .downloading)
+        await engine.shutdown()
     }
 
     func testBadInputIsReportedNotFatal() async throws {
@@ -214,7 +407,7 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
         try await wait("listening") { store.listenPort != nil }
         try await store.add(.file(Fixture.torrent), options: AddOptions(folder: dir("downloads")))
         try await wait("appears") { store.torrents.first?.name == "Fixture" }
-        store.remove(store.torrents.map(\.id), deleteFiles: false)
+        store.remove(store.torrents.map(\.id), trashFiles: false)
         try await wait("disappears") { store.torrents.isEmpty }
         await store.shutdown()
         await running.value // the event stream ends, so run() returns

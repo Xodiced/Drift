@@ -44,6 +44,9 @@ struct Entry {
     tb_id id;
     lt::torrent_handle handle;
     bool removed = false;
+    // Set while waiting for a removed torrent's files to be closed. By then its
+    // handle has expired, so the hash is the only way to recognize it.
+    lt::info_hash_t closing{};
 };
 
 void set_error(tb_error *err, const char *message) {
@@ -186,6 +189,18 @@ void emit_message(tb_event_type type, tb_id id, std::string const &msg,
     fn(ctx, &ev);
 }
 
+void emit_removed(tb_session &s, lt::info_hash_t const &hash, tb_event_fn fn, void *ctx) {
+    for (auto const &e : s.entries) {
+        if (!e->removed || e->closing == lt::info_hash_t() || e->closing != hash) continue;
+        e->closing = {};
+        tb_event ev{};
+        ev.type = TB_EVENT_REMOVED;
+        ev.id = e->id;
+        fn(ctx, &ev);
+        return;
+    }
+}
+
 void handle_alert(tb_session &s, lt::alert *a, tb_event_fn fn, void *ctx) {
     if (auto *u = lt::alert_cast<lt::state_update_alert>(a)) {
         for (auto const &st : u->status) emit_status(st, fn, ctx);
@@ -225,9 +240,23 @@ void handle_alert(tb_session &s, lt::alert *a, tb_event_fn fn, void *ctx) {
     } else if (auto *t = lt::alert_cast<lt::torrent_error_alert>(a)) {
         if (Entry *e = entry_of(t->handle))
             emit_message(TB_EVENT_ERROR, e->id, t->error.message(), fn, ctx);
-    } else if (auto *x = lt::alert_cast<lt::torrent_delete_failed_alert>(a)) {
-        // The torrent is already gone, so there is no id left to report.
-        emit_message(TB_EVENT_DELETE_FAILED, tb_id{}, x->error.message(), fn, ctx);
+    } else if (auto *x = lt::alert_cast<lt::torrent_deleted_alert>(a)) {
+        emit_removed(s, x->info_hashes, fn, ctx);
+    } else if (auto *xf = lt::alert_cast<lt::torrent_delete_failed_alert>(a)) {
+        // Only the hidden part file was to be deleted, so failing is harmless.
+        emit_removed(s, xf->info_hashes, fn, ctx);
+    } else if (auto *mv = lt::alert_cast<lt::storage_moved_alert>(a)) {
+        if (Entry *e = entry_of(mv->handle)) {
+            tb_event ev{};
+            ev.type = TB_EVENT_MOVED;
+            ev.id = e->id;
+            fn(ctx, &ev);
+        }
+    } else if (auto *mf = lt::alert_cast<lt::storage_moved_failed_alert>(a)) {
+        // libtorrent leaves the error empty when a file is in the way.
+        if (Entry *e = entry_of(mf->handle))
+            emit_message(TB_EVENT_MOVE_FAILED, e->id, mf->error ? mf->error.message()
+                : "That folder already has a file with the same name.", fn, ctx);
     } else if (auto *l = lt::alert_cast<lt::listen_succeeded_alert>(a)) {
         tb_event ev{};
         ev.type = TB_EVENT_LISTENING;
@@ -406,16 +435,22 @@ bool tb_torrent_add(tb_session *s, tb_id id, tb_source source, const uint8_t *da
     }
 }
 
-bool tb_torrent_remove(tb_session *s, tb_id id, bool delete_files) {
+bool tb_torrent_remove(tb_session *s, tb_id id) {
     Entry *e = s->find(id);
     if (!e) return false;
     e->removed = true;
     s->live.erase(key(id));
     try {
-        s->ses->remove_torrent(e->handle, delete_files
-            ? lt::session_handle::delete_files : lt::session_handle::delete_partfile);
+        e->closing = e->handle.info_hashes();
+        s->ses->remove_torrent(e->handle, lt::session_handle::delete_partfile);
     } catch (std::exception const &) {}
     return true;
+}
+
+bool tb_torrent_move(tb_session *s, tb_id id, const char *folder) {
+    return s->with(id, [folder](Entry &e) {
+        e.handle.move_storage(folder, lt::move_flags_t::fail_if_exist);
+    });
 }
 
 void tb_torrent_pause(tb_session *s, tb_id id) {

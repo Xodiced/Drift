@@ -140,10 +140,8 @@ struct RemoveConfirmation: ViewModifier {
         content.confirmationDialog(title, isPresented: Binding { !ids.isEmpty } set: { if !$0 { ids = [] } }) {
             // Capture first: dismissing the dialog clears `ids`.
             let targets = ids
-            Button("Remove, Keep Files") { store.remove(targets, deleteFiles: false) }
-            Button("Delete Files Permanently", role: .destructive) { store.remove(targets, deleteFiles: true) }
-        } message: {
-            Text("Deleted files don't go to the Trash and can't be recovered.")
+            Button("Remove, Keep Files") { store.remove(targets, trashFiles: false) }
+            Button("Move Files to Trash", role: .destructive) { store.remove(targets, trashFiles: true) }
         }
     }
 }

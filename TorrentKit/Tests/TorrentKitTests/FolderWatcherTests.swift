@@ -111,7 +111,7 @@ final class FolderWatcherTests: XCTestCase {
         settings.enableDHT = false
         settings.enableLocalDiscovery = false
         settings.enablePortMapping = false
-        let engine = try TorrentEngine(directory: root.appendingPathComponent("engine"), settings: settings)
+        let engine = try TorrentEngine(directory: root.appendingPathComponent("engine"), settings: settings) { _ in }
         let downloads = root.appendingPathComponent("downloads")
         let watcher = makeWatcher()
         let add: @Sendable (Data) async throws -> Void = { try await engine.add(.file($0), options: AddOptions(folder: downloads)) }

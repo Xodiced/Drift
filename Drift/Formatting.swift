@@ -27,6 +27,7 @@ extension Torrent.State {
         case .finished: "Finished"
         case .seeding: "Seeding"
         case .paused: "Paused"
+        case .moving: "Moving"
         case .failed: "Failed"
         }
     }
@@ -36,7 +37,7 @@ extension Torrent.State {
         case .downloading, .fetchingMetadata: .accentColor
         case .seeding, .finished: .green
         case .failed: .red
-        case .queued, .checking, .paused: .gray
+        case .queued, .checking, .paused, .moving: .gray
         }
     }
 }

@@ -38,8 +38,11 @@ public final class TorrentStore {
     public func resolve(magnet: String) async throws -> TorrentContents {
         try await engine.resolve(magnet: magnet)
     }
-    public func remove(_ ids: some Sequence<UUID>, deleteFiles: Bool) {
-        perform(ids) { await $0.remove($1, deleteFiles: deleteFiles) }
+    public func remove(_ ids: some Sequence<UUID>, trashFiles: Bool) {
+        perform(ids) { await $0.remove($1, trashFiles: trashFiles) }
+    }
+    public func move(_ ids: some Sequence<UUID>, to folder: URL) {
+        perform(ids) { await $0.move($1, to: folder) }
     }
     public func pause(_ ids: some Sequence<UUID>) { perform(ids) { await $0.pause($1) } }
     public func resume(_ ids: some Sequence<UUID>) { perform(ids) { await $0.resume($1) } }

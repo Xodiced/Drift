@@ -11,13 +11,19 @@ struct PendingTorrent: Identifiable {
     var title: String
 }
 
+struct SeedingSettings: Codable, Equatable {
+    var stops = false
+    var ratio = 2.0
+    var limit: Double? { stops ? ratio : nil }
+}
+
 @MainActor @Observable
 final class AppModel {
     let store: TorrentStore
     /// Shown one at a time; the first is the one on screen.
     var pending: [PendingTorrent] = []
 
-    /// Everything except the speed limits, which `speed` decides.
+    /// Everything except the limits, which `speed` and `seeding` decide.
     var settings: EngineSettings {
         didSet {
             guard settings != oldValue else { return }
@@ -33,6 +39,14 @@ final class AppModel {
             if speed.download != oldValue.download || speed.upload != oldValue.upload {
                 store.apply(effectiveSettings)
             }
+        }
+    }
+
+    var seeding: SeedingSettings {
+        didSet {
+            guard seeding != oldValue else { return }
+            save(seeding, "seedingSettings")
+            if seeding.limit != oldValue.limit { store.apply(effectiveSettings) }
         }
     }
 
@@ -85,8 +99,10 @@ final class AppModel {
         let settings = load("engineSettings", EngineSettings())
         var speed = load("speedSettings", Self.importLimits(from: settings))
         speed.followSchedule(at: Date())
+        let seeding = load("seedingSettings", SeedingSettings())
         self.settings = settings
         self.speed = speed
+        self.seeding = seeding
         watch = load("watchSettings", WatchSettings())
         notifications = load("notificationSettings", NotificationSettings())
         disk = load("diskSettings", DiskSettings())
@@ -95,25 +111,29 @@ final class AppModel {
             .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL.downloadsDirectory
 
         let support = URL.applicationSupportDirectory.appending(path: "Drift", directoryHint: .isDirectory)
-        watcher = FolderWatcher(stateFile: support.appending(path: "watched.json", directoryHint: .notDirectory)) {
-            // The Trash rather than a real delete, so a mistake can be undone.
+        // The Trash rather than a real delete, so a mistake can be undone.
+        let trash: @Sendable (URL) throws -> Void = {
             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
         }
+        watcher = FolderWatcher(stateFile: support.appending(path: "watched.json", directoryHint: .notDirectory),
+                                discard: trash)
         do {
             store = TorrentStore(engine: try TorrentEngine(
-                directory: support, settings: Self.combine(settings, speed)))
+                directory: support, settings: Self.combine(settings, speed, seeding), trash: trash))
         } catch {
             // Only reachable when Application Support can't be written to.
             fatalError("Can't create \(support.path): \(error)")
         }
     }
 
-    private var effectiveSettings: EngineSettings { Self.combine(settings, speed) }
+    private var effectiveSettings: EngineSettings { Self.combine(settings, speed, seeding) }
 
-    private static func combine(_ settings: EngineSettings, _ speed: SpeedSettings) -> EngineSettings {
+    private static func combine(_ settings: EngineSettings, _ speed: SpeedSettings,
+                                _ seeding: SeedingSettings) -> EngineSettings {
         var settings = settings
         settings.downloadLimit = speed.download
         settings.uploadLimit = speed.upload
+        settings.seedRatioLimit = seeding.limit
         return settings
     }
 

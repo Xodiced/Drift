@@ -2,7 +2,7 @@ import Foundation
 
 public struct Torrent: Identifiable, Sendable, Equatable {
     public enum State: Sendable, Equatable {
-        case queued, checking, fetchingMetadata, downloading, finished, seeding, paused
+        case queued, checking, fetchingMetadata, downloading, finished, seeding, paused, moving
         case failed(String)
     }
 
@@ -175,6 +175,8 @@ public struct EngineSettings: Codable, Sendable, Equatable {
     public var enableLocalDiscovery = true
     public var enablePortMapping = true
     public var encryption = Encryption.prefer
+    /// Completed torrents are paused at this ratio. nil seeds without limit.
+    public var seedRatioLimit: Double?
     /// Overrides `listenPort`, in libtorrent's `address:port` syntax.
     public var listenInterfaces: String?
 

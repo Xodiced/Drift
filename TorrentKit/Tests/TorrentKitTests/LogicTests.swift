@@ -115,4 +115,40 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(check(torrent("/ext/x", size: 10, done: 10), minimum: 200), [], "nothing left to write")
         XCTAssertEqual(check(torrent("/gone", size: 10)), [])
     }
+
+    // MARK: Settings
+
+    func testSettingsFromBeforeTheSeedingLimitStillLoad() throws {
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(EngineSettings())) as? [String: Any])
+        saved["seedRatioLimit"] = nil
+        saved["listenPort"] = 7000
+        let settings = try JSONDecoder().decode(EngineSettings.self, from: JSONSerialization.data(withJSONObject: saved))
+        XCTAssertEqual(settings.listenPort, 7000)
+        XCTAssertNil(settings.seedRatioLimit)
+    }
+
+    // MARK: Trash
+
+    func testWhatGoesToTheTrash() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TorrentKit-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func write(_ path: String) throws {
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        func items(_ paths: [String]) -> [String] {
+            DownloadedFiles(folder: folder, paths: paths).items().map { String($0.path.dropFirst(folder.path.count + 1)) }
+        }
+        try write("single.iso")
+        try write("Show/1.mkv")
+        try write("Show/Subs/1.srt")
+        try write("Show/.DS_Store")
+        XCTAssertEqual(items(["single.iso"]), ["single.iso"])
+        XCTAssertEqual(items(["missing.iso"]), [])
+        XCTAssertEqual(items(["Gone/1.mkv"]), [])
+        XCTAssertEqual(items(["Show/1.mkv", "Show/Subs/1.srt", "Show/skipped.mkv"]), ["Show"])
+        try write("Show/Subs/mine.srt")
+        XCTAssertEqual(items(["Show/1.mkv", "Show/Subs/1.srt", "Show/skipped.mkv"]), ["Show/1.mkv", "Show/Subs/1.srt"])
+    }
 }
