@@ -18,7 +18,7 @@ struct DriftApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Torrent…") { delegate.model.chooseFiles() }
                     .keyboardShortcut("o")
-                Button("Add Magnet Link…") { delegate.model.addMagnet() }
+                Button("Add Link…") { delegate.model.addLink() }
                     .keyboardShortcut("u")
             }
             CommandMenu("Transfers") {

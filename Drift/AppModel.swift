@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// A torrent waiting for the user to confirm it in the Add sheet.
 struct PendingTorrent: Identifiable {
     let id = UUID()
-    /// nil means the sheet asks for a magnet link.
+    /// nil means the sheet asks for a link, starting with `title`.
     var source: TorrentSource?
     var title: String
 }
@@ -189,15 +189,20 @@ final class AppModel {
         if panel.runModal() == .OK { open(panel.urls) }
     }
 
-    func addMagnet() {
-        // Offer whatever is on the clipboard if it is already a link.
+    func addLink() {
+        // Offer whatever is on the clipboard if it is already a link. Most copied
+        // web addresses have nothing to do with torrents, so those must look like one.
         let copied = NSPasteboard.general.string(forType: .string) ?? ""
-        let title = TorrentSource(text: copied) == nil
-            ? "" : copied.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isOffered = switch TorrentSource(text: copied) {
+        case nil: false
+        case .web(let url): url.pathExtension.lowercased() == "torrent"
+        default: true
+        }
+        let title = isOffered ? copied.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         pending.append(PendingTorrent(source: nil, title: title))
     }
 
-    /// Files and magnet links from Finder, a browser, or drag and drop. These
+    /// Files and links from Finder, a browser, or drag and drop. These
     /// always go through the Add sheet, so a web page can't start a download itself.
     func open(_ urls: [URL]) {
         for url in urls {
@@ -207,6 +212,11 @@ final class AppModel {
                     pending.append(PendingTorrent(source: .file(data), title: url.lastPathComponent))
                 } catch { store.alert = error.localizedDescription }
             } else if let source = TorrentSource(text: url.absoluteString) {
+                if case .web = source {
+                    // Shown as typed, so the address can be checked before anything is fetched.
+                    pending.append(PendingTorrent(source: nil, title: url.absoluteString))
+                    continue
+                }
                 let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "dn" }?.value
                 pending.append(PendingTorrent(source: source, title: name ?? "Magnet link"))

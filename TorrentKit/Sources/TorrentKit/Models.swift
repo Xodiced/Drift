@@ -108,14 +108,22 @@ public struct TorrentDetails: Sendable, Equatable {
 public enum TorrentSource: Sendable, Equatable {
     case file(Data)
     case magnet(String)
+    /// The http(s) address of a .torrent file.
+    case web(URL)
     /// A magnet link whose metadata has been fetched. See `TorrentEngine.resolve`.
     case resolved(Data)
 
-    /// Accepts a magnet link or a bare info-hash (40 hex, 32 base32, or 64 hex for v2).
+    /// Accepts a magnet link, a web address, or a bare info-hash (40 hex, 32 base32, or 64 hex for v2).
     public init?(text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased().hasPrefix("magnet:?") {
             self = .magnet(text)
+            return
+        }
+        if text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://") {
+            guard !text.contains(where: \.isWhitespace), let url = URL(string: text),
+                  url.host?.isEmpty == false else { return nil }
+            self = .web(url)
             return
         }
         let isHex = text.allSatisfy(\.isHexDigit)

@@ -84,7 +84,7 @@ struct ContentView: View {
     @ViewBuilder private var emptyState: some View {
         if store.torrents.isEmpty {
             ContentUnavailableView("No Torrents", systemImage: "arrow.down.circle",
-                                   description: Text("Drop a .torrent file here, or press ⌘U to add a magnet link."))
+                                   description: Text("Drop a .torrent file here, or press ⌘U to add a magnet link or web address."))
         } else if visible.isEmpty {
             ContentUnavailableView("No Matches", systemImage: "magnifyingglass")
         }
@@ -92,7 +92,7 @@ struct ContentView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
-            Button("Add Magnet Link", systemImage: "link") { model.addMagnet() }
+            Button("Add Link", systemImage: "link") { model.addLink() }
             Button("Open Torrent", systemImage: "plus") { model.chooseFiles() }
         }
         // Spacers decide which buttons share a piece of glass.

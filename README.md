@@ -12,8 +12,8 @@ has no UI tests. The name, icon and `com.example.Drift` identifier are placehold
 ## Features
 
 **Adding torrents**
-- Magnet links, `.torrent` files, and drag and drop
-- Choose which files to download before you start, including for magnet links
+- Magnet links, `.torrent` files, web addresses of `.torrent` files, and drag and drop
+- Choose which files to download before you start, including for links
 - Watch a folder and add new `.torrent` files automatically, optionally moving them to the Trash afterward
 - Make Drift the default app for magnet links and `.torrent` files from Settings
 
@@ -90,7 +90,7 @@ swift test
 | `TorrentKit/Sources/TorrentKit/` | `TorrentEngine` (actor), `TorrentStore` (observable, for SwiftUI), `FolderWatcher`, models, persistence |
 | `TorrentKit/Sources/CTorrentBridge/` | C++ behind a plain C header. The only code that touches libtorrent. |
 | `TorrentKit/Tests/` | Engine and logic tests |
-| `Config/Info.plist` | Magnet links, `.torrent` files, local network prompt |
+| `Config/Info.plist` | Magnet links, `.torrent` files, local network prompt, plain `http://` downloads |
 
 Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.events` →
 `TorrentStore` → views. Commands go back down as calls on the engine.
@@ -110,7 +110,9 @@ Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.
   transferring. Other apps count as busy above 50 KB/s together, and Drift stays slow for 30 seconds after that.
   Copying files over your local network counts too. With a VPN, the VPN app itself is left out.
 - **A scheduled pause** holds the whole session, so torrents you paused yourself stay paused afterward.
-- **Fetching a magnet link's file list** connects to its peers, so it only happens when you ask.
+- **Fetching a link's file list** connects to its peers or website, so it only happens when you ask.
+- **Web addresses** may be plain `http://`, which `Info.plist` allows. Drift doesn't have your browser's
+  sign-ins, so files that need one have to be downloaded in the browser.
 - **Notifications** that arrive within a second of each other are merged. Torrents restored at launch
   don't trigger any.
 - **The seeding limit** pauses a torrent once it reaches the ratio. Resuming it lets it seed past the limit,
