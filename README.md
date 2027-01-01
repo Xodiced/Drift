@@ -113,3 +113,8 @@ The app currently loads libtorrent from MacPorts or Homebrew, so it runs only on
 Distribution needs a static libtorrent and OpenSSL built for the deployment target (point
 `LIBTORRENT_PREFIX` at it), then the hardened runtime, a Developer ID signature and notarization.
 The App Sandbox is off; turning it on also requires security-scoped bookmarks for download folders.
+
+## License
+
+Drift, including `TorrentKit`, is available under the [MIT License](LICENSE). libtorrent is a separate
+project with its own license.
