@@ -29,7 +29,9 @@ has no UI tests. The name, icon and `com.example.Drift` identifier are placehold
 
 **Speed and network**
 - Overall download and upload limits
-- Slow mode with its own limits, from the toolbar, ⌥⌘L or a schedule
+- Slow mode with its own limits, from the toolbar or ⌥⌘L
+- Smart speed: slows down while other apps are using the network, and speeds up again when they stop
+- A schedule that turns on slow mode or smart speed, or pauses all transfers, at the times and days you choose
 - DHT, local peer discovery, automatic port mapping, and protocol encryption (prefer, require or off)
 
 **Mac integration**
@@ -102,8 +104,12 @@ Data flows one way: libtorrent alerts → `tb_session_drain` → `TorrentEngine.
   torrent. Queue order is in `queue.json`, because resume files don't include it.
 - **The watched folder** is checked every 2 seconds. Handled files are remembered in `watched.json`,
   so removing a torrent doesn't make it come back.
-- **Speed limits** come from `SpeedSettings`, which merges the normal limits, slow mode and its schedule.
+- **Speed limits** come from `SpeedSettings`, which merges the normal limits, slow mode, smart speed and the schedule.
   Peers on your local network are not limited; libtorrent leaves them out by default.
+- **Smart speed** reads each process's traffic from macOS's `nettop` every 5 seconds, and only while Drift is
+  transferring. Other apps count as busy above 50 KB/s together, and Drift stays slow for 30 seconds after that.
+  Copying files over your local network counts too. With a VPN, the VPN app itself is left out.
+- **A scheduled pause** holds the whole session, so torrents you paused yourself stay paused afterward.
 - **Fetching a link's file list** connects to its peers or website, so it only happens when you ask.
 - **Web addresses** may be plain `http://`, which `Info.plist` allows. Drift doesn't have your browser's
   sign-ins, so files that need one have to be downloaded in the browser.

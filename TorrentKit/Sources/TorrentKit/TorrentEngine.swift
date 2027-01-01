@@ -56,6 +56,7 @@ public actor TorrentEngine {
             Task { await self?.drain() }
         }
         self.session = session
+        if settings.isPaused { tb_session_pause(session.raw) }
 
         unlimited = store.loadUnlimited()
         for saved in store.loadAll() {
@@ -111,9 +112,15 @@ public actor TorrentEngine {
 
     public func apply(_ settings: EngineSettings) {
         let limitChanged = settings.seedRatioLimit != self.settings.seedRatioLimit
+        let pauseChanged = settings.isPaused != self.settings.isPaused
         self.settings = settings
         guard let session else { return }
         withCSettings(settings) { tb_session_apply(session.raw, $0) }
+        if pauseChanged {
+            if settings.isPaused { tb_session_pause(session.raw) } else { tb_session_resume(session.raw) }
+            // libtorrent doesn't count this as a change to the torrents.
+            continuation.yield(.updated(torrents.values.map(shown)))
+        }
         if limitChanged {
             // A new limit applies to everything, whatever was resumed under the old one.
             setUnlimited([])
@@ -165,6 +172,8 @@ public actor TorrentEngine {
     /// files. Waits as long as that takes; cancel the task to give up.
     public func resolve(magnet: String) async throws -> TorrentContents {
         let id = UUID()
+        let paused = TorrentError(message: "Transfers are paused by the schedule, so the file list can't be fetched now.")
+        if settings.isPaused { throw paused }
         try running().add(id, TB_SOURCE_MAGNET, Data(magnet.utf8),
                           AddOptions(folder: FileManager.default.temporaryDirectory), metadataOnly: true)
         previews.insert(id)
@@ -176,6 +185,7 @@ public actor TorrentEngine {
         while !fetchedPreviews.contains(id) {
             try await Task.sleep(for: .milliseconds(100))
             _ = try running()
+            if settings.isPaused { throw paused }
         }
         let raw = try running().raw
         let snapshot = collect { tb_torrent_snapshot(raw, id.c, $0, $1) }
@@ -335,11 +345,19 @@ public actor TorrentEngine {
         store.saveUnlimited(ids)
     }
 
-    /// The torrent as the user should see it. libtorrent doesn't report moves as a state.
+    /// The torrent as the user should see it. libtorrent doesn't report moves, or
+    /// the whole session being paused, as a state.
     private func shown(_ torrent: Torrent) -> Torrent {
-        guard moving[torrent.id] != nil else { return torrent }
         var torrent = torrent
-        torrent.state = .moving
+        if moving[torrent.id] != nil {
+            torrent.state = .moving
+        } else if settings.isPaused, torrent.isActive {
+            torrent.state = .queued
+        }
+        if settings.isPaused {
+            torrent.downloadRate = 0
+            torrent.uploadRate = 0
+        }
         return torrent
     }
 
@@ -353,7 +371,7 @@ public actor TorrentEngine {
             torrents[id] = torrent
             if let session { tb_torrent_save(session.raw, id.c) }
         }
-        continuation.yield(.updated([torrent]))
+        continuation.yield(.updated([shown(torrent)]))
         if trashAfterMove.remove(id) != nil { remove(id, trashFiles: true) }
     }
 

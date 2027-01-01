@@ -24,8 +24,9 @@ struct DriftApp: App {
             CommandMenu("Transfers") {
                 Toggle("Slow Mode", isOn: Bindable(delegate.model).speed.slowMode)
                     .keyboardShortcut("l", modifiers: [.command, .option])
+                Toggle("Smart Speed", isOn: Bindable(delegate.model).speed.smartSpeed)
                 Divider()
-                Button("Resume All") { delegate.model.store.resume(delegate.model.store.torrents.map(\.id)) }
+                Button("Resume All") { delegate.model.resumeAll() }
                 Button("Pause All") { delegate.model.store.pause(delegate.model.store.torrents.map(\.id)) }
             }
         }

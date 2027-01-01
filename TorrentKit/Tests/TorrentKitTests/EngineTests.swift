@@ -69,12 +69,17 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
 
     /// Loopback only: tests never touch the real network.
-    private func makeEngine(_ name: String, seedRatioLimit: Double? = nil) throws -> TorrentEngine {
+    private var offline: EngineSettings {
         var settings = EngineSettings()
         settings.listenInterfaces = "127.0.0.1:0"
         settings.enableDHT = false
         settings.enableLocalDiscovery = false
         settings.enablePortMapping = false
+        return settings
+    }
+
+    private func makeEngine(_ name: String, seedRatioLimit: Double? = nil) throws -> TorrentEngine {
+        var settings = offline
         settings.seedRatioLimit = seedRatioLimit
         let trash = try dir("trash")
         return try TorrentEngine(directory: root.appendingPathComponent(name), settings: settings) {
@@ -304,6 +309,44 @@ final class EngineTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(contents("moved") + contents("data"), [])
         await engine.shutdown()
         XCTAssertEqual(contents("engine/Torrents"), [])
+    }
+
+    // MARK: Pausing everything
+
+    func testPausingEverythingHoldsTransfersAndLeavesTorrentsAlone() async throws {
+        let (seeder, magnet) = try await startSeeder()
+        var settings = offline
+        settings.isPaused = true
+        let engine = try TorrentEngine(directory: root.appendingPathComponent("leecher"), settings: settings) { _ in }
+        let log = Recorder(engine)
+        try await engine.start()
+        let id = try await engine.add(.magnet(magnet), options: AddOptions(folder: dir("downloads")))
+        try await log.wait("held") { $0.torrents[id]?.state == .queued }
+        try await Task.sleep(for: .seconds(2))
+        let held = await log.torrents[id]
+        XCTAssertEqual(held?.hasMetadata, false)
+        XCTAssertEqual(held?.peers, 0)
+        do {
+            _ = try await engine.resolve(magnet: "magnet:?xt=urn:btih:" + String(repeating: "1", count: 40))
+            XCTFail("would wait for ever")
+        } catch {}
+
+        settings.isPaused = false
+        await engine.apply(settings)
+        try await log.wait("download") { $0.torrents[id]?.state == .seeding }
+
+        // One the user paused stays paused through it.
+        await engine.pause(id)
+        try await log.wait("paused") { $0.torrents[id]?.state == .paused }
+        settings.isPaused = true
+        await engine.apply(settings)
+        settings.isPaused = false
+        await engine.apply(settings)
+        try await Task.sleep(for: .milliseconds(1500))
+        let state = await log.torrents[id]?.state
+        XCTAssertEqual(state, .paused)
+        await engine.shutdown()
+        await seeder.shutdown()
     }
 
     // MARK: Seeding limit
