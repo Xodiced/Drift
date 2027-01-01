@@ -36,7 +36,8 @@ final class AppModel {
         didSet {
             guard speed != oldValue else { return }
             save(speed, "speedSettings")
-            if speed.download != oldValue.download || speed.upload != oldValue.upload {
+            if speed.download != oldValue.download || speed.upload != oldValue.upload
+                || speed.isPaused != oldValue.isPaused {
                 store.apply(effectiveSettings)
             }
         }
@@ -57,6 +58,9 @@ final class AppModel {
             checkDiskSpace()
         }
     }
+
+    /// Why smart speed can't work right now, if it can't.
+    private(set) var smartSpeedError: String?
 
     /// Volumes running out of room, for the status bar.
     private(set) var diskWarnings: [DiskWarning] = []
@@ -86,6 +90,7 @@ final class AppModel {
     }
 
     @ObservationIgnored let notifier = Notifier()
+    @ObservationIgnored private let network = NetworkMonitor()
     @ObservationIgnored private let watcher: FolderWatcher
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var lastDiskNotice: [String: Date] = [:]
@@ -133,6 +138,7 @@ final class AppModel {
         var settings = settings
         settings.downloadLimit = speed.download
         settings.uploadLimit = speed.upload
+        settings.isPaused = speed.isPaused
         settings.seedRatioLimit = seeding.limit
         return settings
     }
@@ -168,6 +174,7 @@ final class AppModel {
                 updateSleepPrevention()
                 checkDiskSpace()
                 followSchedule()
+                await followNetwork()
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -239,6 +246,24 @@ final class AppModel {
         var updated = speed
         updated.followSchedule(at: Date())
         if updated != speed { speed = updated }
+    }
+
+    /// Notices whether other apps are using the network, for smart speed.
+    private func followNetwork() async {
+        // Measuring has a small cost, so only do it when there is something to slow down.
+        let isNeeded = speed.smartSpeed && !speed.slowMode && store.downloadRate + store.uploadRate > 0
+        var busy = false, problem: String?
+        if isNeeded {
+            do { busy = try await network.othersAreBusy() } catch { problem = error.localizedDescription }
+        }
+        if speed.othersAreBusy != busy { speed.othersAreBusy = busy }
+        if smartSpeedError != problem { smartSpeedError = problem }
+    }
+
+    /// Resumes every torrent, and ends a pause the schedule started.
+    func resumeAll() {
+        speed.isPaused = false
+        store.resume(store.torrents.map(\.id))
     }
 
     // MARK: Disk space

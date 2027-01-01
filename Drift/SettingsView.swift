@@ -149,9 +149,23 @@ private struct SpeedSettingsView: View {
             } footer: {
                 Text("Also in the toolbar, as the tortoise.")
             }
-            Section("Slow mode schedule") {
-                Toggle("Turn on slow mode at set times", isOn: $model.speed.usesSchedule)
+            Section {
+                Toggle(isOn: $model.speed.smartSpeed) {
+                    Text("Smart speed")
+                    Text("Uses the slow mode speeds while other apps are using the network, and full speed when they stop.")
+                }
+                if let error = model.smartSpeedError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
+            }
+            Section {
+                Toggle("Use a schedule", isOn: $model.speed.usesSchedule)
                 if model.speed.usesSchedule {
+                    Picker("At these times", selection: $model.speed.scheduleAction) {
+                        Text("Turn on slow mode").tag(SpeedSettings.Action.slowMode)
+                        Text("Turn on smart speed").tag(SpeedSettings.Action.smartSpeed)
+                        Text("Pause all transfers").tag(SpeedSettings.Action.pause)
+                    }
                     DatePicker("From", selection: time($model.speed.scheduleStart), displayedComponents: .hourAndMinute)
                     DatePicker("To", selection: time($model.speed.scheduleEnd), displayedComponents: .hourAndMinute)
                     Picker("Days", selection: $model.speed.scheduleDays) {
@@ -160,6 +174,10 @@ private struct SpeedSettingsView: View {
                         Text("Weekends").tag(SpeedSettings.Days.weekends)
                     }
                 }
+            } header: {
+                Text("Schedule")
+            } footer: {
+                if model.speed.usesSchedule { Text("Drift has to be open, and the Mac awake.") }
             }
         }
         // Otherwise a change takes a few seconds to apply.

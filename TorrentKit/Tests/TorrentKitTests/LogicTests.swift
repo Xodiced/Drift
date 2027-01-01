@@ -90,6 +90,127 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(speed.slowMode, "without a schedule only the user decides")
     }
 
+    func testScheduledActions() {
+        var speed = SpeedSettings()
+        speed.usesSchedule = true
+        speed.scheduleAction = .pause
+        speed.followSchedule(at: at(25, 10), calendar: calendar)
+        XCTAssertTrue(speed.isPaused)
+        XCTAssertFalse(speed.slowMode)
+        speed.isPaused = false
+        speed.followSchedule(at: at(25, 11), calendar: calendar)
+        XCTAssertFalse(speed.isPaused, "resumed by hand")
+        speed.followSchedule(at: at(25, 18), calendar: calendar)
+        speed.followSchedule(at: at(26, 10), calendar: calendar)
+        XCTAssertTrue(speed.isPaused)
+        // Changing what it does ends the old action and starts the new one.
+        speed.scheduleAction = .smartSpeed
+        speed.followSchedule(at: at(26, 11), calendar: calendar)
+        XCTAssertFalse(speed.isPaused)
+        XCTAssertTrue(speed.smartSpeed)
+        speed.followSchedule(at: at(26, 18), calendar: calendar)
+        XCTAssertFalse(speed.smartSpeed)
+        speed.scheduleAction = .pause
+        speed.followSchedule(at: at(27, 10), calendar: calendar)
+        XCTAssertTrue(speed.isPaused)
+        speed.usesSchedule = false
+        speed.followSchedule(at: at(27, 11), calendar: calendar)
+        XCTAssertFalse(speed.isPaused)
+    }
+
+    func testSpeedSettingsFromBeforeSmartSpeedStillLoad() throws {
+        // As saved by the version before, in the middle of a scheduled period.
+        let saved = """
+            {"limitsDownload":true,"downloadLimit":700,"limitsUpload":false,"uploadLimit":500,"slowMode":true,
+            "slowDownloadLimit":90,"slowUploadLimit":40,"usesSchedule":true,"scheduleStart":540,"scheduleEnd":1020,
+            "scheduleDays":"weekdays","lastScheduled":true}
+            """
+        var speed = try JSONDecoder().decode(SpeedSettings.self, from: Data(saved.utf8))
+        XCTAssertEqual([speed.downloadLimit, speed.slowDownloadLimit, speed.slowUploadLimit], [700, 90, 40])
+        XCTAssertEqual(speed.scheduleAction, .slowMode)
+        XCTAssertFalse(speed.smartSpeed)
+        speed.slowMode = false
+        speed.followSchedule(at: at(25, 12), calendar: calendar)
+        XCTAssertFalse(speed.slowMode, "a change by hand still stands")
+        speed.scheduleAction = .smartSpeed
+        speed.othersAreBusy = true
+        let copy = try JSONDecoder().decode(SpeedSettings.self, from: JSONEncoder().encode(speed))
+        XCTAssertFalse(copy.othersAreBusy)
+        speed.othersAreBusy = false
+        XCTAssertEqual(copy, speed, "everything else is saved")
+    }
+
+    // MARK: Smart speed
+
+    func testSmartSpeedLimits() {
+        var speed = SpeedSettings()
+        speed.othersAreBusy = true
+        XCTAssertEqual(speed.download, 0, "off")
+        speed.smartSpeed = true
+        XCTAssertEqual([speed.download, speed.upload], [250_000, 50_000])
+        speed.limitsDownload = true
+        speed.downloadLimit = 100
+        XCTAssertEqual(speed.download, 100_000)
+        speed.othersAreBusy = false
+        XCTAssertEqual([speed.download, speed.upload], [100_000, 0])
+    }
+
+    /// Feeds one reading every 5 seconds: for each process, KB/s received and sent.
+    private func busy(hasVPN: Bool = false, _ readings: [[Int32: (Int64, Int64)]]) -> [Bool] {
+        var traffic = OtherTraffic(), totals: [Int32: OtherTraffic.Usage] = [:]
+        return readings.enumerated().map { index, rates in
+            for (process, rate) in rates {
+                totals[process, default: .init()].received += rate.0 * 5000
+                totals[process, default: .init()].sent += rate.1 * 5000
+            }
+            return traffic.isBusy(totals, at: Date(timeIntervalSince1970: Double(index) * 5), own: 1, hasVPN: hasVPN)
+        }
+    }
+
+    func testNoticesOtherApps() {
+        XCTAssertEqual(busy([[1: (0, 0), 2: (900, 9)], [1: (50_000, 900), 2: (10, 5)]]), [false, false],
+                       "neither old totals, Drift itself nor a trickle count")
+        XCTAssertEqual(busy([[2: (0, 0)], [2: (400, 5)]] + Array(repeating: [2: (1, 1)], count: 7)),
+                       [false, true, true, true, true, true, true, false, false], "stays slow for 30 seconds")
+    }
+
+    func testVPNIsNotAnotherApp() {
+        let start: [Int32: (Int64, Int64)] = [1: (0, 0), 2: (0, 0), 3: (0, 0)]
+        XCTAssertEqual(busy(hasVPN: true, [start, [1: (5000, 200), 3: (5200, 210)]]), [false, false])
+        XCTAssertEqual(busy(hasVPN: true, [start, [1: (5000, 200), 2: (400, 9), 3: (5700, 220)]]), [false, true])
+        XCTAssertEqual(busy(hasVPN: true, [start, [1: (5000, 200), 2: (400, 9)]]), [false, true], "Drift outside the VPN")
+        XCTAssertEqual(busy([start, [1: (5000, 200), 3: (5200, 210)]]), [false, true], "no VPN")
+    }
+
+    func testParsesNettop() {
+        XCTAssertEqual(OtherTraffic.parse(",bytes_in,bytes_out,\nlaunchd.1,0,12,\ncom.apple.WebKi.567,2048,1024,\nbad\n"),
+                       [1: .init(received: 0, sent: 12), 567: .init(received: 2048, sent: 1024)])
+        XCTAssertEqual(OtherTraffic.parse("time,,bytes_in,bytes_out,\n10:00,a.5,1,2,\n"), [:])
+        XCTAssertNil(OtherTraffic.parse(""))
+        XCTAssertNil(OtherTraffic.parse("nettop: illegal option"))
+    }
+
+    func testRunsTheCommand() async throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("nettop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: script) }
+        func write(_ text: String) throws {
+            try Data("#!/bin/sh\n\(text)\n".utf8).write(to: script)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        }
+        let monitor = NetworkMonitor(command: script)
+        try write("echo ',bytes_in,bytes_out,'; echo 'Safari.99999,0,0,'")
+        let first = try await monitor.othersAreBusy()
+        XCTAssertFalse(first)
+        try write("echo ',bytes_in,bytes_out,'; echo 'Safari.99999,900000000,0,'")
+        let second = try await monitor.othersAreBusy()
+        XCTAssertTrue(second)
+        try write("exit 1")
+        do {
+            _ = try await monitor.othersAreBusy()
+            XCTFail("should have failed")
+        } catch {}
+    }
+
     // MARK: Disk space
 
     private func torrent(_ folder: String, size: Int64, done: Int64 = 0, _ state: Torrent.State = .downloading) -> Torrent {

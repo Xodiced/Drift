@@ -312,6 +312,10 @@ void tb_session_pause(tb_session *s) {
     try { s->ses->pause(); } catch (std::exception const &) {}
 }
 
+void tb_session_resume(tb_session *s) {
+    try { s->ses->resume(); } catch (std::exception const &) {}
+}
+
 void tb_session_drain(tb_session *s, tb_event_fn fn, void *ctx) {
     std::vector<lt::alert *> alerts;
     try { s->ses->pop_alerts(&alerts); } catch (std::exception const &) { return; }

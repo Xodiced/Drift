@@ -164,7 +164,9 @@ tb_session *tb_session_create(const tb_settings *settings,
 void tb_session_destroy(tb_session *s);
 
 void tb_session_apply(tb_session *s, const tb_settings *settings);
+/// Holds every torrent, leaving each one's own paused flag alone.
 void tb_session_pause(tb_session *s);
+void tb_session_resume(tb_session *s);
 void tb_session_drain(tb_session *s, tb_event_fn fn, void *ctx);
 /// Asks for a TB_EVENT_STATUS for each torrent that changed since the last call.
 void tb_session_post_updates(tb_session *s);

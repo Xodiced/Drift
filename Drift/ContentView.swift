@@ -160,7 +160,16 @@ struct StatusBar: View {
                     .help(warning.message)
             }
             Spacer()
-            if model.speed.slowMode { Label("Slow mode", systemImage: "tortoise.fill") }
+            if model.speed.isPaused {
+                Label("Paused by the schedule", systemImage: "pause.circle.fill")
+                Button("Resume Now") { model.speed.isPaused = false }
+                    .buttonStyle(.link)
+            } else if model.speed.slowMode {
+                Label("Slow mode", systemImage: "tortoise.fill")
+            } else if model.speed.isYielding {
+                Label("Slowed for other apps", systemImage: "tortoise")
+                    .help("Smart speed is on, and another app is using the network.")
+            }
             if let port = store.listenPort { Text("Port \(String(port))") }
             Label(store.downloadRate.asRate, systemImage: "arrow.down")
             Label(store.uploadRate.asRate, systemImage: "arrow.up")

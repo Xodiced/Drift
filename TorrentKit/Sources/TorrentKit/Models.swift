@@ -179,6 +179,14 @@ public struct EngineSettings: Codable, Sendable, Equatable {
     public var seedRatioLimit: Double?
     /// Overrides `listenPort`, in libtorrent's `address:port` syntax.
     public var listenInterfaces: String?
+    /// Holds every transfer without touching the torrents' own paused state.
+    /// Not saved: `SpeedSettings` decides.
+    public var isPaused = false
+
+    private enum CodingKeys: String, CodingKey {
+        case listenPort, downloadLimit, uploadLimit, maxActiveDownloads, maxActiveSeeds, maxConnections
+        case enableDHT, enableLocalDiscovery, enablePortMapping, encryption, seedRatioLimit, listenInterfaces
+    }
 
     public init() {}
 
