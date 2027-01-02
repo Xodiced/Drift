@@ -14,10 +14,6 @@ A native BitTorrent client for macOS 26 and later, written in SwiftUI on top of
   <img src="docs/settings-network.png" width="49%" align="top" alt="Network settings: port, router port opening, maximum connections, encryption and finding peers">
 </p>
 
-**Status:** early development (0.1). There is no ready-made download, so you build it in Xcode.
-The engine has automated tests, but they have only been run on Linux so far, and the app itself
-has no UI tests. The name, icon and `com.example.Drift` identifier are placeholders.
-
 ## Features
 
 **Adding torrents**
